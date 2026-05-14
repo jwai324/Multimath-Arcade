@@ -1265,9 +1265,19 @@ function recordRunToHighScores(config, results) {
     date: now,
   }));
   const existing = loadHighScores();
-  const merged = [...existing, ...entries]
-    .sort((a, b) => b.score - a.score || a.time - b.time)
-    .slice(0, HS_LIMIT);
+  // Keep top HS_LIMIT per question count so each leaderboard can be populated independently.
+  const groups = new Map();
+  for (const e of [...existing, ...entries]) {
+    const key = e.questions ?? 'unknown';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
+  }
+  const merged = [];
+  for (const list of groups.values()) {
+    list.sort((a, b) => b.score - a.score || a.time - b.time);
+    merged.push(...list.slice(0, HS_LIMIT));
+  }
+  merged.sort((a, b) => b.score - a.score || a.time - b.time);
   saveHighScores(merged);
   // Find which entries from this run made the board (by reference)
   const madeBoard = entries.filter(e => merged.includes(e));
@@ -1284,35 +1294,92 @@ function fmtDate(ts) {
 function HighScoresScreen({ onBack, highlightIds }) {
   const [scores, setScores] = useState(() => loadHighScores());
   const [confirming, setConfirming] = useState(false);
+  const questionCounts = useMemo(() => {
+    const set = new Set();
+    for (const s of scores) {
+      if (typeof s.questions === 'number') set.add(s.questions);
+    }
+    return [...set].sort((a, b) => a - b);
+  }, [scores]);
+  // Default filter: if we just finished a run and have new entries, jump to that question count.
+  const [filter, setFilter] = useState(() => {
+    if (highlightIds && highlightIds.length > 0) {
+      const initial = loadHighScores();
+      const newOne = initial.find(s => highlightIds.includes(s.date + '|' + s.name + '|' + s.score));
+      if (newOne && typeof newOne.questions === 'number') return String(newOne.questions);
+    }
+    return 'all';
+  });
+  // If the current filter no longer corresponds to any score (e.g. after clear), fall back to 'all'.
+  useEffect(() => {
+    if (filter !== 'all' && !questionCounts.includes(Number(filter))) {
+      setFilter('all');
+    }
+  }, [filter, questionCounts]);
+  const filteredScores = useMemo(() => {
+    const list = filter === 'all'
+      ? scores
+      : scores.filter(s => String(s.questions) === filter);
+    return [...list]
+      .sort((a, b) => b.score - a.score || a.time - b.time)
+      .slice(0, HS_LIMIT);
+  }, [scores, filter]);
   const handleClear = () => {
     if (!confirming) { setConfirming(true); setTimeout(() => setConfirming(false), 3000); return; }
     clearHighScores();
     setScores([]);
+    setFilter('all');
     setConfirming(false);
   };
+  const subtitle = filter === 'all'
+    ? `▸ TOP ${HS_LIMIT} ALL-TIME`
+    : `▸ TOP ${HS_LIMIT} · ${filter} QUESTIONS`;
   return (
     <div style={{ minHeight: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '40px 20px 80px' }}>
-      <div style={{ textAlign: 'center', marginBottom: 28 }}>
+      <div style={{ textAlign: 'center', marginBottom: 20 }}>
         <div className="display neon-gold" style={{ fontSize: 'clamp(28px, 5vw, 56px)', marginBottom: 10 }}>
           ★ HIGH SCORES ★
         </div>
         <div className="mono" style={{ fontSize: 22, color: 'var(--text-dim)' }}>
-          ▸ TOP {HS_LIMIT} ALL-TIME
+          {subtitle}
         </div>
       </div>
+      {questionCounts.length > 0 && (
+        <div style={{ width: '100%', maxWidth: 820, marginBottom: 20 }}>
+          <div className="display" style={{ fontSize: 11, color: 'var(--text-dim)', textAlign: 'center', marginBottom: 10, letterSpacing: '0.12em' }}>
+            ▸ FILTER BY QUESTIONS
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <div
+              className={'chip ' + (filter === 'all' ? 'on' : '')}
+              onClick={() => setFilter('all')}>
+              ALL
+            </div>
+            {questionCounts.map(q => (
+              <div key={q}
+                className={'chip ' + (filter === String(q) ? 'on' : '')}
+                onClick={() => setFilter(String(q))}>
+                {q} Q
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div style={{ width: '100%', maxWidth: 820, marginBottom: 24 }}>
-        {scores.length === 0 ? (
+        {filteredScores.length === 0 ? (
           <div className="pixel-panel" style={{ textAlign: 'center', padding: 40 }}>
             <div className="display" style={{ fontSize: 14, color: 'var(--text-dim)', marginBottom: 8 }}>
               NO SCORES YET
             </div>
             <div className="mono" style={{ fontSize: 20, color: 'var(--text-dim)' }}>
-              Play a game to claim the throne!
+              {scores.length === 0
+                ? 'Play a game to claim the throne!'
+                : `No runs at ${filter} questions yet.`}
             </div>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {scores.map((e, idx) => {
+            {filteredScores.map((e, idx) => {
               const c = PLAYER_COLORS.find(c => c.id === e.colorId) || PLAYER_COLORS[0];
               const isNew = highlightIds && highlightIds.includes(e.date + '|' + e.name + '|' + e.score);
               const rankColor = idx === 0 ? 'var(--neon-gold)' : idx === 1 ? 'var(--neon-cyan)' : idx === 2 ? 'var(--neon-pink)' : 'var(--text-dim)';
